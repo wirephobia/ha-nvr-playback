@@ -166,9 +166,12 @@ async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) ->
         await hass.async_add_executor_job(lambda: os.makedirs(out_dir, exist_ok=True))
         out_name = f"ch{channel}_{start:%Y%m%d_%H%M%S}_{seconds}s.mp4"
         out_path = os.path.join(out_dir, out_name)
+        # Apple only plays HEVC in MP4 when it is tagged hvc1 (ffmpeg's default is hev1).
+        _, probe_in, _ = await _ffmpeg(binary, "-i", raw_path)
+        tag = ["-tag:v", "hvc1"] if "Video: hevc" in probe_in else []
         code, err, took = await _ffmpeg(
             binary, "-y", "-fflags", "+genpts", "-i", raw_path,
-            "-map", "0:v:0", "-c:v", "copy", "-an",
+            "-map", "0:v:0", "-c:v", "copy", *tag, "-an",
             "-movflags", "+faststart", out_path,
         )
         result["remux"] = {
