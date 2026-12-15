@@ -164,7 +164,7 @@ async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) ->
         media_dir = hass.config.media_dirs.get("local") or hass.config.path("media")
         out_dir = os.path.join(media_dir, MEDIA_SUBDIR)
         await hass.async_add_executor_job(lambda: os.makedirs(out_dir, exist_ok=True))
-        out_name = f"ch{channel}_{start:%Y%m%d_%H%M%S}_{seconds}s.mp4"
+        out_name = f"ch{channel}_s{stream}_{start:%Y%m%d_%H%M%S}_{seconds}s.mp4"
         out_path = os.path.join(out_dir, out_name)
         # Apple only plays HEVC in MP4 when it is tagged hvc1 (ffmpeg's default is hev1).
         _, probe_in, _ = await _ffmpeg(binary, "-i", raw_path)
