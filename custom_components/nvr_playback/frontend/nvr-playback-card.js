@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -44,7 +44,11 @@ ha-card { overflow: hidden; }
   border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
 .stage { position: relative; background: #000; aspect-ratio: 16 / 9; }
-.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--nvr-fit, fill); background: #000; }
+/* As the Security pop-ups: a 16:9 picture, and 32:9 on a phone turned sideways */
+@media (max-height: 500px) and (orientation: landscape) {
+  .stage { aspect-ratio: 32 / 9; }
+}
 .stage video.hidden { visibility: hidden; }
 .live { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
 .live[hidden] { display: none; }
@@ -140,6 +144,8 @@ class NvrPlaybackCard extends HTMLElement {
 
   setConfig(config) {
     this._config = { ...config };
+    // fill (stretch to the box, as the Security pop-ups do), contain or cover
+    this.style.setProperty("--nvr-fit", this._config.fit || "fill");
   }
 
   getCardSize() { return 12; }
@@ -742,7 +748,7 @@ class NvrPlaybackCard extends HTMLElement {
     el.muted = true;
     el.controls = false;
     el.allowExoPlayer = true;
-    el.fitMode = "contain";
+    el.fitMode = this._config.fit || "fill";
     el.addEventListener("streams", () => this._message(null));
     el.addEventListener("load", () => this._message(null));
     this._streamEl = el;
