@@ -19,7 +19,7 @@ speed_test:
       default: 60
       selector:
         number:
-          min: 5
+          min: 1
           max: 600
           unit_of_measurement: s
           mode: box

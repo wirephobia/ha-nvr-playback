@@ -190,6 +190,43 @@ class NvrClient:
         result.attempts = attempts
         return result
 
+    def _download_body(self, channel: int, stream: int, start: datetime, end: datetime) -> str:
+        uri = (
+            f"rtsp://{self.host}/Streaming/tracks/{channel}0{stream}/"
+            f"?starttime={rtsp_time(start)}&endtime={rtsp_time(end)}"
+        )
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<downloadRequest version="1.0" xmlns="http://www.isapi.org/ver20/XMLSchema">'
+            f"<playbackURI>{escape(uri)}</playbackURI>"
+            "</downloadRequest>"
+        )
+
+    async def peek(self, channel: int, stream: int, start: datetime, end: datetime, max_bytes: int = 256 * 1024) -> bytes:
+        """The first bytes of a download, enough to read its first timestamp."""
+        body = self._download_body(channel, stream, start, end)
+        data = b""
+        try:
+            async with self._client.stream(
+                "GET",
+                self._base + "/ISAPI/ContentMgmt/download",
+                content=body.encode(),
+                headers={"Content-Type": "application/xml"},
+                auth=self._auth,
+                timeout=httpx.Timeout(15, connect=10),
+            ) as resp:
+                if resp.status_code != 200:
+                    return b""
+                async for chunk in resp.aiter_bytes(64 * 1024):
+                    data += chunk
+                    # Enough once a whole video PES header has arrived.
+                    idx = data.find(b"\x00\x00\x01\xe0")
+                    if len(data) >= max_bytes or (idx >= 0 and len(data) >= idx + 32):
+                        break
+        except httpx.HTTPError as err:
+            raise NvrError(f"peek failed: {err!r}") from err
+        return data
+
     async def _download_once(self, method: str, body: str, dest_path: str, max_bytes: int, timeout: float) -> DownloadResult:
         started = time.monotonic()
         ttfb = None

@@ -20,16 +20,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .nvr import NvrClient, NvrError
+from .psinfo import file_keyframe_pts, first_video_pts, pts_diff
 
 _LOGGER = logging.getLogger(__name__)
 
-# Fetch a little before the chunk so the clip can start on a keyframe that is
-# at or before the chunk start, and a little after it: the NVR stops a few
-# seconds short of the end it is asked for.
-LEAD_PAD_S = 8
+# The NVR returns whole GOPs (about 8 s here) whose keyframe falls inside the
+# range asked for. Fetch from a little more than a GOP before the chunk so the
+# clip covers its start, and past its end so neighbouring chunks overlap.
+LEAD_PAD_S = 10
 TAIL_PAD_S = 12
 # Bump when the cached clip layout or timing changes, so old chunks are ignored.
-CACHE_GEN = "g2"
+CACHE_GEN = "g3"
 CACHE_MAX_BYTES = 2 * 1024**3
 CACHE_MAX_AGE_S = 3 * 3600
 # A chunk that ends this close to "now" may still be recording: rebuild it later.
@@ -158,7 +159,9 @@ class ClipManager:
                 t_dl = time.monotonic() - t0
 
                 _, probe_in = await self._run_ffmpeg("-i", raw_path)
-                tag = ["-tag:v", "hvc1"] if "Video: hevc" in probe_in else []
+                hevc = "Video: hevc" in probe_in
+                tag = ["-tag:v", "hvc1"] if hevc else []
+                keys = await self._hass.async_add_executor_job(file_keyframe_pts, raw_path, hevc, 2)
                 code, err = await self._run_ffmpeg(
                     "-y", "-fflags", "+genpts", "-i", raw_path,
                     "-map", "0:v:0", "-c:v", "copy", *tag, "-an",
@@ -174,11 +177,22 @@ class ClipManager:
             finally:
                 await self._hass.async_add_executor_job(_remove_quiet, raw_path, out_tmp)
 
-        # Measured against the cameras' on-screen clocks: the clip starts where
-        # it was asked to (or where the recording begins, after a gap) and it
-        # is the end that falls short.
+        # The clip starts at the first keyframe at or after fetch_from (or
+        # where the recording begins, after a gap). Ask the NVR which second
+        # that keyframe falls in.
         first_known = min((a for a, _ in spans), default=None)
-        clip_start = max(fetch_from, first_known) if first_known and first_known > fetch_from else fetch_from
+        lo = max(fetch_from, first_known.replace(microsecond=0)) if first_known else fetch_from
+        located, probes = None, 0
+        if keys:
+            gop = pts_diff(keys[1], keys[0]) if len(keys) > 1 else 12.0
+            span = int(min(30, max(2, gop + 2)))
+            try:
+                located, probes = await self._locate(channel, stream, lo, keys[0], span)
+            except NvrError as err:
+                _LOGGER.debug("could not locate the first keyframe of %s: %s", key, err)
+        if located is None:
+            _LOGGER.debug("keyframe of %s not located; assuming it is at %s", key, lo)
+        clip_start = located or lo
         meta = {
             "file": key + ".mp4",
             "chunk_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -190,11 +204,39 @@ class ClipManager:
             "build_s": round(time.monotonic() - t0, 2),
             "download_s": round(t_dl, 2),
             "megabytes": round(dl.bytes / 1e6, 2),
+            "clip_start": clip_start.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3],
+            "located": located is not None,
+            "probes": probes,
         }
         await self._hass.async_add_executor_job(self._write_meta, key, meta)
         self._hass.async_create_background_task(self._cleanup(), "nvr_playback cache cleanup")
         _LOGGER.debug("built %s: %s", key, meta)
         return meta
+
+    async def _locate(self, channel: int, stream: int, lo: datetime, k_pts: float, span: int) -> tuple[datetime | None, int]:
+        """Find the second in [lo, lo + span) holding the keyframe whose PTS is k_pts.
+
+        A download of [a, b) starts with that keyframe exactly when the
+        keyframe lies in [a, b), so halving the window narrows it to a second.
+        """
+        probes = 0
+
+        async def holds(a: datetime, b: datetime) -> bool:
+            nonlocal probes
+            probes += 1
+            pts = first_video_pts(await self._client.peek(channel, stream, a, b))
+            return pts is not None and abs(pts_diff(pts, k_pts)) < 0.05
+
+        hi = lo + timedelta(seconds=span)
+        while (hi - lo).total_seconds() > 1:
+            mid = lo + timedelta(seconds=int((hi - lo).total_seconds()) // 2)
+            if await holds(lo, mid):
+                hi = mid
+            else:
+                lo = mid
+        if not await holds(lo, lo + timedelta(seconds=1)):
+            return None, probes
+        return lo + timedelta(seconds=0.5), probes
 
     def _write_meta(self, key: str, meta: dict) -> None:
         with open(os.path.join(self.cache_dir, key + ".json"), "w", encoding="utf-8") as fh:

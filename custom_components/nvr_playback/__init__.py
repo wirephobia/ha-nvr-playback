@@ -46,7 +46,7 @@ from .views import ALL_VIEWS
 _LOGGER = logging.getLogger(__name__)
 
 STATIC_URL = "/nvr_playback_static"
-CARD_VERSION = "0.2.1"
+CARD_VERSION = "0.2.5"
 
 
 @dataclass
@@ -61,7 +61,7 @@ SPEED_TEST_SCHEMA = vol.Schema(
     {
         vol.Optional("channel", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=32)),
         vol.Required("start"): cv.string,
-        vol.Optional("seconds", default=60): vol.All(vol.Coerce(int), vol.Range(min=5, max=MAX_TEST_SECONDS)),
+        vol.Optional("seconds", default=60): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_TEST_SECONDS)),
         vol.Optional("stream", default=1): vol.All(vol.Coerce(int), vol.In([1, 2])),
         vol.Optional("keep_file", default=True): cv.boolean,
         vol.Optional("analyse", default=False): cv.boolean,

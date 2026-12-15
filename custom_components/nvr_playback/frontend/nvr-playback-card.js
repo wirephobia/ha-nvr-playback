@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.2.3";
+const VERSION = "0.2.5";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -501,7 +501,7 @@ class NvrPlaybackCard extends HTMLElement {
     if (token !== this._token || this._cur !== cur) return;
     const spare = this._spare;
     spare.classList.add("hidden");
-    await this._loadVideo(spare, url, chunk.lead);
+    await this._loadVideo(spare, url, Math.max(0, chunk.lead));
     if (token !== this._token || this._cur !== cur) return;
     spare.playbackRate = this._rate;
     this._next = chunk;
