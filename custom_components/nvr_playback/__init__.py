@@ -64,6 +64,7 @@ SPEED_TEST_SCHEMA = vol.Schema(
         vol.Optional("seconds", default=60): vol.All(vol.Coerce(int), vol.Range(min=5, max=MAX_TEST_SECONDS)),
         vol.Optional("stream", default=1): vol.All(vol.Coerce(int), vol.In([1, 2])),
         vol.Optional("keep_file", default=True): cv.boolean,
+        vol.Optional("analyse", default=False): cv.boolean,
     }
 )
 
@@ -156,6 +157,44 @@ async def _ffmpeg(binary: str, *args: str) -> tuple[int, str, float]:
     return proc.returncode, err.decode(errors="replace"), time.monotonic() - started
 
 
+def _pes_pts(buf: bytes, i: int) -> float | None:
+    """PTS in seconds of the PES packet whose start code is at i, if it has one."""
+    if i + 14 > len(buf) or buf[i + 6] & 0xC0 != 0x80 or not buf[i + 7] & 0x80:
+        return None
+    b = buf[i + 9 : i + 14]
+    pts = ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1
+    return round(pts / 90000, 4)
+
+
+def _analyse_raw(path: str) -> dict:
+    """Describe the start of an NVR download: header, packet types, timestamps."""
+    with open(path, "rb") as f:
+        buf = f.read(3_000_000)
+    counts: dict[str, int] = {}
+    samples: dict[str, list[str]] = {}
+    video: list[dict] = []
+    i = buf.find(b"\x00\x00\x01")
+    while 0 <= i < len(buf) - 6:
+        sid = buf[i + 3]
+        if sid >= 0xB9:
+            key = f"{sid:02x}"
+            counts[key] = counts.get(key, 0) + 1
+            if sid in (0xBC, 0xBD, 0xBE, 0xBF) or 0xF0 <= sid <= 0xFF:
+                length = int.from_bytes(buf[i + 4 : i + 6], "big")
+                if len(samples.setdefault(key, [])) < 4:
+                    samples[key].append(buf[i : i + min(6 + length, 96)].hex())
+            elif 0xE0 <= sid <= 0xEF and len(video) < 40:
+                pts = _pes_pts(buf, i)
+                if pts is not None:
+                    # Each PES carries NAL units; HEVC IRAP types 16-21 are keyframes.
+                    hdr_end = i + 9 + buf[i + 8]
+                    nal = buf.find(b"\x00\x00\x01", hdr_end, hdr_end + 64)
+                    nal_type = (buf[nal + 3] >> 1) & 0x3F if nal >= 0 else None
+                    video.append({"offset": i, "pts": pts, "nal": nal_type})
+        i = buf.find(b"\x00\x00\x01", i + 4)
+    return {"head_hex": buf[:96].hex(), "start_codes": counts, "samples": samples, "video_pes": video}
+
+
 async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) -> dict:
     channel = opts["channel"]
     stream = opts["stream"]
@@ -199,6 +238,8 @@ async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) ->
         }
         if dl.status != 200 or dl.bytes == 0:
             return result
+        if opts.get("analyse"):
+            result["analysis"] = await hass.async_add_executor_job(_analyse_raw, raw_path)
 
         # 3. Turn it into a phone-friendly MP4 (no re-encode, index at the front).
         binary = get_ffmpeg_manager(hass).binary

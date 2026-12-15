@@ -27,11 +27,30 @@
       "name": "Speed test",
       "description": "Fetch one recording from the NVR, time it, and save it as an MP4 in My media.",
       "fields": {
-        "channel": {"name": "Camera channel", "description": "1 Front, 2 Driveway, 3 Alley, 4 Gate, 5 Garage, 6 Laundry."},
-        "start": {"name": "Start time", "description": "NVR local time, e.g. 2026-12-15 20:00:00."},
-        "seconds": {"name": "Length", "description": "How many seconds of recording to fetch."},
-        "stream": {"name": "Stream", "description": "Main stream (full quality) or sub-stream."},
-        "keep_file": {"name": "Keep the file", "description": "Leave the MP4 in My media so you can play it on the phone."}
+        "channel": {
+          "name": "Camera channel",
+          "description": "1 Front, 2 Driveway, 3 Alley, 4 Gate, 5 Garage, 6 Laundry."
+        },
+        "start": {
+          "name": "Start time",
+          "description": "NVR local time, e.g. 2026-12-15 20:00:00."
+        },
+        "seconds": {
+          "name": "Length",
+          "description": "How many seconds of recording to fetch."
+        },
+        "stream": {
+          "name": "Stream",
+          "description": "Main stream (full quality) or sub-stream."
+        },
+        "keep_file": {
+          "name": "Keep the file",
+          "description": "Leave the MP4 in My media so you can play it on the phone."
+        },
+        "analyse": {
+          "name": "Analyse timing",
+          "description": "Report the download's header, packet types and timestamps."
+        }
       }
     }
   }

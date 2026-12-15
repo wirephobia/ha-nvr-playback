@@ -38,3 +38,8 @@ speed_test:
       default: true
       selector:
         boolean:
+    analyse:
+      required: false
+      default: false
+      selector:
+        boolean:
