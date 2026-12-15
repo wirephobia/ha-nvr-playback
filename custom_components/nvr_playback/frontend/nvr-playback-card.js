@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -76,6 +76,7 @@ ha-card { overflow: hidden; }
 .btn ha-icon { --mdc-icon-size: 24px; }
 .seg { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 10px; overflow: hidden; }
 .seg .btn { border: 0; border-radius: 0; min-width: 42px; }
+.seg.off { opacity: .38; pointer-events: none; }
 .pick { display: flex; gap: 8px; padding: 2px 10px 12px; justify-content: center; flex-wrap: wrap; align-items: center; }
 .pick input { height: 42px; border-radius: 10px; border: 1px solid var(--divider-color); background: var(--card-background-color);
   color: var(--primary-text-color); font: inherit; font-size: 16px; padding: 0 10px; color-scheme: light dark; }
@@ -795,6 +796,8 @@ class NvrPlaybackCard extends HTMLElement {
     const b = this.$("liveBtn");
     b.classList.toggle("on", false);
     b.classList.toggle("liveon", !!this._live);
+    // Speed means nothing for a live picture.
+    this.$("speeds").classList.toggle("off", !!this._live);
     this.$("clockD").innerHTML = "";
     if (this._wall != null) this._renderClock(this._wall);
   }
