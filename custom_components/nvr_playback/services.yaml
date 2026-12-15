@@ -1,0 +1,40 @@
+speed_test:
+  fields:
+    channel:
+      required: false
+      default: 1
+      example: 2
+      selector:
+        number:
+          min: 1
+          max: 32
+          mode: box
+    start:
+      required: true
+      example: "2026-12-15 20:00:00"
+      selector:
+        text:
+    seconds:
+      required: false
+      default: 60
+      selector:
+        number:
+          min: 5
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    stream:
+      required: false
+      default: 1
+      selector:
+        select:
+          options:
+            - label: Main stream
+              value: "1"
+            - label: Sub-stream
+              value: "2"
+    keep_file:
+      required: false
+      default: true
+      selector:
+        boolean:

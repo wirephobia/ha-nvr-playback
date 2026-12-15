@@ -1,0 +1,38 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add your NVR",
+        "description": "Enter the NVR's address and a login that can play back recordings.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "use_ssl": "Use HTTPS",
+          "verify_ssl": "Verify the HTTPS certificate",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the NVR. Check the address, port and HTTPS setting.",
+      "invalid_auth": "The NVR rejected the username or password."
+    },
+    "abort": {
+      "already_configured": "This NVR is already set up."
+    }
+  },
+  "services": {
+    "speed_test": {
+      "name": "Speed test",
+      "description": "Fetch one recording from the NVR, time it, and save it as an MP4 in My media.",
+      "fields": {
+        "channel": {"name": "Camera channel", "description": "1 Front, 2 Driveway, 3 Alley, 4 Gate, 5 Garage, 6 Laundry."},
+        "start": {"name": "Start time", "description": "NVR local time, e.g. 2026-12-15 20:00:00."},
+        "seconds": {"name": "Length", "description": "How many seconds of recording to fetch."},
+        "stream": {"name": "Stream", "description": "Main stream (full quality) or sub-stream."},
+        "keep_file": {"name": "Keep the file", "description": "Leave the MP4 in My media so you can play it on the phone."}
+      }
+    }
+  }
+}
