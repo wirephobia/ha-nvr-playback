@@ -2,7 +2,7 @@
 
 Fast, phone-friendly playback of recordings from a Hikvision NVR in Home Assistant.
 
-**Status: 0.1, a speed test only.** It adds one action, `nvr_playback.speed_test`. The action fetches a clip from the NVR at full speed and times it. It then converts the clip to an ordinary MP4 without re-encoding and saves it under *My media / nvr_playback_test*, so you can check it plays on a phone.
+**Status: 0.2.** It adds the `custom:nvr-playback-card` viewer, which supports a date and time picker, a zoomable timeline, ½×–8× speed and automatic HD/SD. It also keeps the `nvr_playback.speed_test` action.
 
 ## Plan
 

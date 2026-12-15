@@ -1,25 +1,31 @@
 """NVR Playback: fast, phone-friendly playback of Hikvision NVR recordings.
 
-Version 0.1 is a speed test only: it fetches one clip from the NVR, times it,
-turns it into an ordinary MP4 and saves it to the Media folder.
+The integration fetches recordings from the NVR in short chunks, turns them
+into ordinary MP4 files and serves them to the NVR Playback card, which plays,
+scrubs and speeds them up in any browser, including iPhones. It also keeps
+the speed_test action used to measure the NVR.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import voluptuous as vol
 
 from homeassistant.components.ffmpeg import get_ffmpeg_manager
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.httpx_client import get_async_client
 
@@ -33,7 +39,23 @@ from .const import (
     MEDIA_SUBDIR,
     SERVICE_SPEED_TEST,
 )
+from .clips import ClipManager
 from .nvr import NvrClient, NvrError
+from .views import ALL_VIEWS
+
+_LOGGER = logging.getLogger(__name__)
+
+STATIC_URL = "/nvr_playback_static"
+CARD_VERSION = "0.2.0"
+
+
+@dataclass
+class Runtime:
+    """What one configured NVR needs at run time."""
+
+    client: NvrClient
+    clips: ClipManager
+    cameras: list[dict]
 
 SPEED_TEST_SCHEMA = vol.Schema(
     {
@@ -46,6 +68,33 @@ SPEED_TEST_SCHEMA = vol.Schema(
 )
 
 
+async def _async_setup_shared(hass: HomeAssistant) -> None:
+    """Views, the card's static files and the speed test: once per HA run."""
+    domain_data = hass.data.setdefault(DOMAIN, {"entries": {}})
+    if domain_data.get("shared_ready"):
+        return
+    domain_data["shared_ready"] = True
+    for view in ALL_VIEWS:
+        hass.http.register_view(view())
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), False)]
+    )
+
+    async def _speed_test(call: ServiceCall) -> ServiceResponse:
+        entries = hass.data.get(DOMAIN, {}).get("entries", {})
+        if not entries:
+            raise HomeAssistantError("No NVR is set up")
+        return await _run_speed_test(hass, next(iter(entries.values())).client, call.data)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SPEED_TEST,
+        _speed_test,
+        schema=SPEED_TEST_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = entry.data
     client = NvrClient(
@@ -56,30 +105,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
     )
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client
+    try:
+        cameras = await client.channels()
+    except NvrError as err:
+        raise ConfigEntryNotReady(f"NVR not reachable: {err}") from err
 
-    if not hass.services.has_service(DOMAIN, SERVICE_SPEED_TEST):
+    cache_dir = os.path.join(tempfile.gettempdir(), "nvr_playback_cache")
+    clips = ClipManager(hass, client, get_ffmpeg_manager(hass).binary, cache_dir)
+    await clips.async_init()
 
-        async def _speed_test(call: ServiceCall) -> ServiceResponse:
-            clients = list(hass.data.get(DOMAIN, {}).values())
-            if not clients:
-                raise HomeAssistantError("No NVR is set up")
-            return await _run_speed_test(hass, clients[0], call.data)
-
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_SPEED_TEST,
-            _speed_test,
-            schema=SPEED_TEST_SCHEMA,
-            supports_response=SupportsResponse.ONLY,
-        )
+    await _async_setup_shared(hass)
+    hass.data[DOMAIN]["entries"][entry.entry_id] = Runtime(client, clips, cameras)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
-    if not hass.data.get(DOMAIN):
-        hass.services.async_remove(DOMAIN, SERVICE_SPEED_TEST)
+    hass.data.get(DOMAIN, {}).get("entries", {}).pop(entry.entry_id, None)
     return True
 
 

@@ -109,38 +109,62 @@ class NvrClient:
             for name in ("deviceName", "model", "serialNumber", "firmwareVersion")
         }
 
-    async def search(self, channel: int, stream: int, start: datetime, end: datetime, max_results: int = 200) -> list[dict[str, str | None]]:
-        """List recording segments for a track in a time window."""
-        track = f"{channel}0{stream}"
-        body = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            "<CMSearchDescription>"
-            f"<searchID>{uuid.uuid4()}</searchID>"
-            f"<trackList><trackID>{track}</trackID></trackList>"
-            "<timeSpanList><timeSpan>"
-            f"<startTime>{isapi_time(start)}</startTime>"
-            f"<endTime>{isapi_time(end)}</endTime>"
-            "</timeSpan></timeSpanList>"
-            f"<maxResults>{max_results}</maxResults>"
-            "<searchResultPostion>0</searchResultPostion>"
-            "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor></metadataList>"
-            "</CMSearchDescription>"
-        )
-        resp = await self._request("POST", "/ISAPI/ContentMgmt/search", body)
+    async def channels(self) -> list[dict[str, str | int]]:
+        """IP camera channels: id and name."""
+        resp = await self._request("GET", "/ISAPI/ContentMgmt/InputProxy/channels")
         if resp.status_code != 200:
-            raise NvrError(f"search returned HTTP {resp.status_code}: {resp.text[:300]}")
+            raise NvrError(f"channels returned HTTP {resp.status_code}")
         root = _parse(resp.content)
-        items = []
+        out = []
         for elem in root.iter():
-            if _strip_ns(elem.tag) != "searchMatchItem":
+            if _strip_ns(elem.tag) != "InputProxyChannel":
                 continue
-            items.append(
-                {
-                    "start": _find_text(elem, "startTime"),
-                    "end": _find_text(elem, "endTime"),
-                    "playback_uri": _find_text(elem, "playbackURI"),
-                }
+            cid = _find_text(elem, "id")
+            if cid and cid.isdigit():
+                out.append({"channel": int(cid), "name": _find_text(elem, "name") or f"Camera {cid}"})
+        return out
+
+    async def search(self, channel: int, stream: int, start: datetime, end: datetime, max_results: int = 200, max_pages: int = 10) -> list[dict[str, str | None]]:
+        """List recording segments for a track in a time window (all pages)."""
+        track = f"{channel}0{stream}"
+        search_id = uuid.uuid4()
+        items: list[dict[str, str | None]] = []
+        for _ in range(max_pages):
+            body = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                "<CMSearchDescription>"
+                f"<searchID>{search_id}</searchID>"
+                f"<trackList><trackID>{track}</trackID></trackList>"
+                "<timeSpanList><timeSpan>"
+                f"<startTime>{isapi_time(start)}</startTime>"
+                f"<endTime>{isapi_time(end)}</endTime>"
+                "</timeSpan></timeSpanList>"
+                f"<maxResults>{max_results}</maxResults>"
+                f"<searchResultPostion>{len(items)}</searchResultPostion>"
+                "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor></metadataList>"
+                "</CMSearchDescription>"
             )
+            resp = await self._request("POST", "/ISAPI/ContentMgmt/search", body)
+            if resp.status_code != 200:
+                raise NvrError(f"search returned HTTP {resp.status_code}: {resp.text[:300]}")
+            root = _parse(resp.content)
+            page = []
+            for elem in root.iter():
+                if _strip_ns(elem.tag) != "searchMatchItem":
+                    continue
+                kind = _find_text(elem, "metadataDescriptor") or ""
+                page.append(
+                    {
+                        "start": _find_text(elem, "startTime"),
+                        "end": _find_text(elem, "endTime"),
+                        "playback_uri": _find_text(elem, "playbackURI"),
+                        "type": kind.rsplit("/", 1)[-1] or None,
+                    }
+                )
+            items.extend(page)
+            status = (_find_text(root, "responseStatusStrg") or "").upper()
+            if status != "MORE" or not page:
+                break
         return items
 
     async def download(self, channel: int, stream: int, start: datetime, end: datetime, dest_path: str, max_bytes: int, timeout: float) -> DownloadResult:

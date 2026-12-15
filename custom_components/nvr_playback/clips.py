@@ -1,0 +1,220 @@
+"""Chunked clips: fetch a stretch of recording from the NVR and keep it as a
+phone-friendly MP4 in a small disk cache.
+
+All times here are "naive local": the NVR's own clock, which matches Home
+Assistant's time zone. A chunk is named by its start and length, and the
+browser asks for chunks aligned to the length, so neighbours hit the cache.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta
+
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from .nvr import NvrClient, NvrError
+
+_LOGGER = logging.getLogger(__name__)
+
+# Fetch a little before the chunk so the clip can start on a keyframe that is
+# at or before the chunk start.
+LEAD_PAD_S = 8
+CACHE_MAX_BYTES = 2 * 1024**3
+CACHE_MAX_AGE_S = 3 * 3600
+# A chunk that ends this close to "now" may still be recording: rebuild it later.
+FRESH_S = 30
+MAX_DOWNLOAD_BYTES = 400 * 1024 * 1024
+DOWNLOAD_TIMEOUT = 120
+
+ALLOWED_SECONDS = (30, 60, 120, 180, 300)
+NAME_RE = re.compile(r"^[a-z0-9_]+\.mp4$")
+
+
+class NoRecording(Exception):
+    """The NVR has nothing for that chunk."""
+
+
+def parse_naive(text: str | None) -> datetime | None:
+    if not text:
+        return None
+    text = text.strip().rstrip("Z").replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _duration_s(ffmpeg_stderr: str) -> float | None:
+    m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", ffmpeg_stderr)
+    if not m:
+        return None
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+class ClipManager:
+    """Builds and caches chunk MP4s; one build per chunk at a time."""
+
+    def __init__(self, hass: HomeAssistant, client: NvrClient, ffmpeg_binary: str, cache_dir: str) -> None:
+        self._hass = hass
+        self._client = client
+        self._ffmpeg = ffmpeg_binary
+        self.cache_dir = cache_dir
+        self._tasks: dict[str, asyncio.Task] = {}
+        # The NVR serves a couple of downloads well; more just slows each one.
+        self._sem = asyncio.Semaphore(2)
+
+    async def async_init(self) -> None:
+        await self._hass.async_add_executor_job(lambda: os.makedirs(self.cache_dir, exist_ok=True))
+
+    def clip_path(self, name: str) -> str | None:
+        if not NAME_RE.match(name):
+            return None
+        return os.path.join(self.cache_dir, name)
+
+    async def prepare(self, channel: int, stream: int, start: datetime, seconds: int) -> dict:
+        key = f"c{channel}_s{stream}_{start:%Y%m%d%H%M%S}_{seconds}"
+        meta = await self._hass.async_add_executor_job(self._read_meta, key)
+        if meta and not (meta.get("partial") and time.time() - meta.get("built", 0) > FRESH_S):
+            return meta
+        task = self._tasks.get(key)
+        if task is None or task.done():
+            task = self._hass.async_create_background_task(
+                self._build(key, channel, stream, start, seconds), f"nvr_playback build {key}"
+            )
+            self._tasks[key] = task
+            task.add_done_callback(lambda _t, k=key: self._tasks.pop(k, None))
+        return await asyncio.shield(task)
+
+    def _read_meta(self, key: str) -> dict | None:
+        meta_path = os.path.join(self.cache_dir, key + ".json")
+        mp4_path = os.path.join(self.cache_dir, key + ".mp4")
+        if not (os.path.exists(meta_path) and os.path.exists(mp4_path)):
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        os.utime(mp4_path)  # keep recently used chunks in the cache
+        return meta
+
+    async def _run_ffmpeg(self, *args: str) -> tuple[int, str]:
+        proc = await asyncio.create_subprocess_exec(
+            self._ffmpeg, "-hide_banner", *args,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await proc.communicate()
+        return proc.returncode, err.decode(errors="replace")
+
+    async def _build(self, key: str, channel: int, stream: int, start: datetime, seconds: int) -> dict:
+        end = start + timedelta(seconds=seconds)
+        fetch_from = start - timedelta(seconds=LEAD_PAD_S)
+        now = dt_util.now().replace(tzinfo=None)  # the NVR runs on HA's local time
+
+        async with self._sem:
+            t0 = time.monotonic()
+            segments = await self._client.search(channel, stream, fetch_from, end)
+            spans = [
+                (parse_naive(s["start"]), parse_naive(s["end"])) for s in segments
+            ]
+            spans = [(a, b) for a, b in spans if a and b and b > fetch_from and a < end]
+            if not spans:
+                raise NoRecording
+            covered_end = min(end, max(b for _, b in spans))
+            if covered_end <= start:
+                raise NoRecording
+
+            raw_path = os.path.join(self.cache_dir, key + ".raw")
+            out_tmp = os.path.join(self.cache_dir, key + ".part.mp4")
+            out_path = os.path.join(self.cache_dir, key + ".mp4")
+            try:
+                dl = await self._client.download(
+                    channel, stream, fetch_from, end, raw_path, MAX_DOWNLOAD_BYTES, DOWNLOAD_TIMEOUT
+                )
+                if dl.status != 200 or dl.bytes == 0:
+                    raise NoRecording
+                t_dl = time.monotonic() - t0
+
+                _, probe_in = await self._run_ffmpeg("-i", raw_path)
+                tag = ["-tag:v", "hvc1"] if "Video: hevc" in probe_in else []
+                code, err = await self._run_ffmpeg(
+                    "-y", "-fflags", "+genpts", "-i", raw_path,
+                    "-map", "0:v:0", "-c:v", "copy", *tag, "-an",
+                    "-movflags", "+faststart", "-f", "mp4", out_tmp,
+                )
+                if code != 0:
+                    raise NvrError(f"remux failed: {err[-300:]}")
+                _, probe_out = await self._run_ffmpeg("-i", out_tmp)
+                duration = _duration_s(probe_out)
+                if not duration:
+                    raise NvrError("could not read the clip length")
+                await self._hass.async_add_executor_job(os.replace, out_tmp, out_path)
+            finally:
+                await self._hass.async_add_executor_job(_remove_quiet, raw_path, out_tmp)
+
+        # The NVR starts the clip at a keyframe, so the start is the uncertain
+        # end; the clip ends where the recording (or the request) ends.
+        clip_start = covered_end - timedelta(seconds=duration)
+        meta = {
+            "file": key + ".mp4",
+            "chunk_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
+            "seconds": seconds,
+            "lead": round((start - clip_start).total_seconds(), 3),
+            "duration": round(duration, 3),
+            "partial": end > now - timedelta(seconds=FRESH_S),
+            "built": time.time(),
+            "build_s": round(time.monotonic() - t0, 2),
+            "download_s": round(t_dl, 2),
+            "megabytes": round(dl.bytes / 1e6, 2),
+        }
+        await self._hass.async_add_executor_job(self._write_meta, key, meta)
+        self._hass.async_create_background_task(self._cleanup(), "nvr_playback cache cleanup")
+        _LOGGER.debug("built %s: %s", key, meta)
+        return meta
+
+    def _write_meta(self, key: str, meta: dict) -> None:
+        with open(os.path.join(self.cache_dir, key + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+
+    async def _cleanup(self) -> None:
+        await self._hass.async_add_executor_job(self._cleanup_sync)
+
+    def _cleanup_sync(self) -> None:
+        try:
+            entries = []
+            for name in os.listdir(self.cache_dir):
+                path = os.path.join(self.cache_dir, name)
+                if name.endswith(".mp4") and not name.endswith(".part.mp4"):
+                    st = os.stat(path)
+                    entries.append((st.st_mtime, st.st_size, name))
+            entries.sort()
+            total = sum(size for _, size, _ in entries)
+            cutoff = time.time() - CACHE_MAX_AGE_S
+            for mtime, size, name in entries:
+                if mtime >= cutoff and total <= CACHE_MAX_BYTES:
+                    break
+                key = name[: -len(".mp4")]
+                _remove_quiet(
+                    os.path.join(self.cache_dir, name),
+                    os.path.join(self.cache_dir, key + ".json"),
+                )
+                total -= size
+        except OSError as err:
+            _LOGGER.debug("cache cleanup failed: %s", err)
+
+
+def _remove_quiet(*paths: str) -> None:
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
