@@ -65,6 +65,9 @@ SPEED_TEST_SCHEMA = vol.Schema(
         vol.Optional("stream", default=1): vol.All(vol.Coerce(int), vol.In([1, 2])),
         vol.Optional("keep_file", default=True): cv.boolean,
         vol.Optional("analyse", default=False): cv.boolean,
+        # Seconds into the clip to save a still of, for checking the camera's
+        # on-screen clock. Saved under www with a random name for 5 minutes.
+        vol.Optional("frames"): [vol.All(vol.Coerce(float), vol.Range(min=0, max=MAX_TEST_SECONDS))],
     }
 )
 
@@ -195,6 +198,29 @@ def _analyse_raw(path: str) -> dict:
     return {"head_hex": buf[:96].hex(), "start_codes": counts, "samples": samples, "video_pes": video}
 
 
+async def _save_frames(hass: HomeAssistant, binary: str, clip: str, offsets: list[float]) -> list[dict]:
+    import secrets
+
+    out_dir = hass.config.path("www", "nvr_playback_tmp")
+    await hass.async_add_executor_job(lambda: os.makedirs(out_dir, exist_ok=True))
+    saved = []
+    for off in offsets[:6]:
+        name = f"{secrets.token_hex(12)}.jpg"
+        path = os.path.join(out_dir, name)
+        code, err, _ = await _ffmpeg(
+            binary, "-y", "-ss", f"{off:.3f}", "-i", clip, "-frames:v", "1",
+            "-vf", "scale=1600:-2", "-q:v", "4", path,
+        )
+        saved.append({"offset": off, "url": f"/local/nvr_playback_tmp/{name}" if code == 0 else None})
+
+    def _remove_all() -> None:
+        for item in os.listdir(out_dir):
+            os.remove(os.path.join(out_dir, item))
+
+    hass.loop.call_later(300, lambda: hass.async_add_executor_job(_remove_all))
+    return saved
+
+
 async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) -> dict:
     channel = opts["channel"]
     stream = opts["stream"]
@@ -264,6 +290,8 @@ async def _run_speed_test(hass: HomeAssistant, client: NvrClient, opts: dict) ->
         if code != 0:
             result["remux"]["error_tail"] = err[-800:]
             return result
+        if opts.get("frames"):
+            result["frames"] = await _save_frames(hass, binary, out_path, opts["frames"])
         _, probe_err, _ = await _ffmpeg(binary, "-i", out_path)
         size = await hass.async_add_executor_job(os.path.getsize, out_path)
         result["remux"]["output"] = {**_ffmpeg_summary(probe_err), "megabytes": round(size / 1_000_000, 2)}
