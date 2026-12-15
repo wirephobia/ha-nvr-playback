@@ -127,9 +127,16 @@ class ClipManager:
                 (parse_naive(s["start"]), parse_naive(s["end"])) for s in segments
             ]
             spans = [(a, b) for a, b in spans if a and b and b > fetch_from and a < end]
-            if not spans:
+            # The NVR lists a recording only once it is closed, so the file
+            # being written now is missing from the search. Up to "now" we
+            # assume recording carries on and let the download decide.
+            known_end = max((b for _, b in spans), default=None)
+            if known_end is not None and known_end >= end:
+                covered_end = end
+            elif start < now:
+                covered_end = min(end, now)
+            else:
                 raise NoRecording
-            covered_end = min(end, max(b for _, b in spans))
             if covered_end <= start:
                 raise NoRecording
 

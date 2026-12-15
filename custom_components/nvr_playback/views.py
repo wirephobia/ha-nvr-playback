@@ -12,6 +12,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.network import NoURLAvailableError, get_url
+from homeassistant.util import dt as dt_util
 
 from .clips import ALLOWED_SECONDS, NoRecording, parse_naive
 from .const import DOMAIN
@@ -94,6 +95,16 @@ class TimelineView(HomeAssistantView):
                 merged[-1][1] = max(merged[-1][1], b)
             else:
                 merged.append([a, b, kind])
+        # The recording being written now is not listed until it closes:
+        # show it as running from the last closed one (or midnight) to now.
+        now = dt_util.now().replace(tzinfo=None)
+        if day.date() == now.date():
+            tail_from = merged[-1][1] if merged else None
+            if tail_from is not None and tail_from < now:
+                if (now - tail_from).total_seconds() <= 2:
+                    merged[-1][1] = now
+                else:
+                    merged.append([tail_from, now, "recording"])
         fmt = "%Y-%m-%dT%H:%M:%S"
         return self.json(
             {"segments": [{"start": a.strftime(fmt), "end": b.strftime(fmt), "type": k} for a, b, k in merged]}
