@@ -24,8 +24,12 @@ from .nvr import NvrClient, NvrError
 _LOGGER = logging.getLogger(__name__)
 
 # Fetch a little before the chunk so the clip can start on a keyframe that is
-# at or before the chunk start.
+# at or before the chunk start, and a little after it: the NVR stops a few
+# seconds short of the end it is asked for.
 LEAD_PAD_S = 8
+TAIL_PAD_S = 12
+# Bump when the cached clip layout or timing changes, so old chunks are ignored.
+CACHE_GEN = "g2"
 CACHE_MAX_BYTES = 2 * 1024**3
 CACHE_MAX_AGE_S = 3 * 3600
 # A chunk that ends this close to "now" may still be recording: rebuild it later.
@@ -81,7 +85,7 @@ class ClipManager:
         return os.path.join(self.cache_dir, name)
 
     async def prepare(self, channel: int, stream: int, start: datetime, seconds: int) -> dict:
-        key = f"c{channel}_s{stream}_{start:%Y%m%d%H%M%S}_{seconds}"
+        key = f"{CACHE_GEN}_c{channel}_s{stream}_{start:%Y%m%d%H%M%S}_{seconds}"
         meta = await self._hass.async_add_executor_job(self._read_meta, key)
         if meta and not (meta.get("partial") and time.time() - meta.get("built", 0) > FRESH_S):
             return meta
@@ -118,6 +122,7 @@ class ClipManager:
     async def _build(self, key: str, channel: int, stream: int, start: datetime, seconds: int) -> dict:
         end = start + timedelta(seconds=seconds)
         fetch_from = start - timedelta(seconds=LEAD_PAD_S)
+        fetch_to = end + timedelta(seconds=TAIL_PAD_S)
         now = dt_util.now().replace(tzinfo=None)  # the NVR runs on HA's local time
 
         async with self._sem:
@@ -126,7 +131,7 @@ class ClipManager:
             spans = [
                 (parse_naive(s["start"]), parse_naive(s["end"])) for s in segments
             ]
-            spans = [(a, b) for a, b in spans if a and b and b > fetch_from and a < end]
+            spans = [(a, b) for a, b in spans if a and b and b > fetch_from and a < fetch_to]
             # The NVR lists a recording only once it is closed, so the file
             # being written now is missing from the search. Up to "now" we
             # assume recording carries on and let the download decide.
@@ -145,7 +150,8 @@ class ClipManager:
             out_path = os.path.join(self.cache_dir, key + ".mp4")
             try:
                 dl = await self._client.download(
-                    channel, stream, fetch_from, end, raw_path, MAX_DOWNLOAD_BYTES, DOWNLOAD_TIMEOUT
+                    channel, stream, fetch_from, min(fetch_to, max(covered_end, now)),
+                    raw_path, MAX_DOWNLOAD_BYTES, DOWNLOAD_TIMEOUT,
                 )
                 if dl.status != 200 or dl.bytes == 0:
                     raise NoRecording
@@ -168,9 +174,11 @@ class ClipManager:
             finally:
                 await self._hass.async_add_executor_job(_remove_quiet, raw_path, out_tmp)
 
-        # The NVR starts the clip at a keyframe, so the start is the uncertain
-        # end; the clip ends where the recording (or the request) ends.
-        clip_start = covered_end - timedelta(seconds=duration)
+        # Measured against the cameras' on-screen clocks: the clip starts where
+        # it was asked to (or where the recording begins, after a gap) and it
+        # is the end that falls short.
+        first_known = min((a for a, _ in spans), default=None)
+        clip_start = max(fetch_from, first_known) if first_known and first_known > fetch_from else fetch_from
         meta = {
             "file": key + ".mp4",
             "chunk_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
