@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.2.5";
+const VERSION = "0.3.0";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -46,6 +46,11 @@ ha-card { overflow: hidden; }
 .stage { position: relative; background: #000; aspect-ratio: 16 / 9; }
 .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .stage video.hidden { visibility: hidden; }
+.live { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+.live[hidden] { display: none; }
+.live ha-camera-stream { width: 100%; height: 100%; display: block; }
+.btn.liveon { background: #e53935; border-color: #e53935; color: #fff; }
+.badge { color: #e53935; font-weight: 600; letter-spacing: .5px; }
 .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
   color: #fff; font-size: 15px; padding: 16px; pointer-events: none; background: rgba(0,0,0,.35); }
 .msg[hidden] { display: none; }
@@ -88,8 +93,10 @@ class NvrPlaybackCard extends HTMLElement {
       <div class="stage" id="stage">
         <video id="v0" playsinline muted preload="auto"></video>
         <video id="v1" class="hidden" playsinline muted preload="auto"></video>
+        <div class="live" id="live" hidden></div>
         <div class="msg" id="msg" hidden></div>
       </div>
+      <div id="loader" hidden></div>
       <div class="clock"><span class="t" id="clockT">--:--:--</span><span class="d" id="clockD"></span></div>
       <div class="tl" id="tl"><canvas id="cv"></canvas></div>
       <div class="row">
@@ -98,6 +105,7 @@ class NvrPlaybackCard extends HTMLElement {
         <button class="btn big" id="play" title="Play"><ha-icon icon="mdi:play"></ha-icon></button>
         <button class="btn" id="fwd" title="Forward 10 seconds"><ha-icon icon="mdi:fast-forward-10"></ha-icon></button>
         <button class="btn" id="zoomIn" title="Zoom in"><ha-icon icon="mdi:magnify-plus-outline"></ha-icon></button>
+        <button class="btn" id="liveBtn" title="Live view">● Live</button>
       </div>
       <div class="row">
         <div class="seg" id="speeds"></div>
@@ -141,17 +149,25 @@ class NvrPlaybackCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._init();
+    else if (this._streamEl) {
+      this._streamEl.hass = hass;
+      const st = hass.states[this._liveEntityId];
+      if (st && st !== this._streamEl.stateObj) this._streamEl.stateObj = st;
+    }
   }
 
   connectedCallback() {
     this._ro = new ResizeObserver(() => this._draw());
     this._ro.observe(this.$("tl"));
+    if (this._live && this._info && !this._streamEl) this._enterLive();
   }
 
   disconnectedCallback() {
     this._ro?.disconnect();
     this._videos.forEach((v) => v.pause());
     this._playing = false;
+    // Stop streaming while the card is off screen; it resumes on return.
+    if (this._live) this._stopLiveStream();
   }
 
   // ---------- setup ----------
@@ -177,7 +193,8 @@ class NvrPlaybackCard extends HTMLElement {
     this._wall = start;
     await this._loadTimeline();
     this._renderQuality();
-    this._loadAt(start, false);
+    if (this._config.start !== "playback" && this._liveEntity()) this._enterLive();
+    else this._loadAt(start, false);
   }
 
   _wire() {
@@ -191,6 +208,7 @@ class NvrPlaybackCard extends HTMLElement {
       v.addEventListener("playing", () => i === this._act && this._busy(false));
     });
     this.$("play").addEventListener("click", () => this._togglePlay());
+    this.$("liveBtn").addEventListener("click", () => (this._live ? null : this._enterLive()));
     this.$("back").addEventListener("click", () => this._jump(-10));
     this.$("fwd").addEventListener("click", () => this._jump(10));
     this.$("zoomIn").addEventListener("click", () => this._setZoom(this._zoom + 1));
@@ -299,7 +317,8 @@ class NvrPlaybackCard extends HTMLElement {
   }
 
   _renderPlay() {
-    this.$("play").innerHTML = `<ha-icon icon="mdi:${this._playing ? "pause" : "play"}"></ha-icon>`;
+    const icon = this._live || this._playing ? "pause" : "play";
+    this.$("play").innerHTML = `<ha-icon icon="mdi:${icon}"></ha-icon>`;
   }
 
   _setPickers(s) {
@@ -309,7 +328,14 @@ class NvrPlaybackCard extends HTMLElement {
 
   _renderClock(s) {
     this.$("clockT").textContent = timeStr(s);
-    this.$("clockD").textContent = longDate(s);
+    const d = this.$("clockD");
+    d.textContent = longDate(s);
+    if (this._live) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = " · LIVE";
+      d.appendChild(badge);
+    }
   }
 
   _draw() {
@@ -420,6 +446,7 @@ class NvrPlaybackCard extends HTMLElement {
   // ---------- playback ----------
 
   async _loadAt(t, autoplay = this._playing) {
+    if (this._live) this._leaveLive();
     const token = ++this._token;
     this._next = null;
     this._spare.removeAttribute("src");
@@ -552,6 +579,7 @@ class NvrPlaybackCard extends HTMLElement {
   }
 
   _togglePlay() {
+    if (this._live) { this._loadAt(this._now() - 15, false); return; }
     if (!this._cur) { if (this._wall != null) this._loadAt(this._wall, true); return; }
     this._playing = !this._playing;
     this._renderPlay();
@@ -593,6 +621,7 @@ class NvrPlaybackCard extends HTMLElement {
   }
 
   _jump(delta) {
+    if (this._live && delta > 0) return;
     const t = (this._wall ?? this._now()) + delta;
     if (!this._seekWall(t)) this._loadAt(t);
   }
@@ -608,6 +637,12 @@ class NvrPlaybackCard extends HTMLElement {
     this._renderCams();
     this._renderQuality();
     // Timeline first: it finds out whether this camera records SD at all.
+    if (this._live) {
+      this._loadTimeline();
+      if (this._liveEntity()) this._enterLive();
+      else this._loadAt(this._now() - 60, false);
+      return;
+    }
     await this._loadTimeline();
     this._renderQuality();
     this._loadAt(this._wall ?? this._now() - 60);
@@ -617,7 +652,7 @@ class NvrPlaybackCard extends HTMLElement {
     this._renderQuality();
     await this._loadTimeline();
     this._renderQuality();
-    this._loadAt(this._wall ?? this._now() - 60);
+    if (!this._live) this._loadAt(this._wall ?? this._now() - 60);
   }
 
   _shiftDay(n) {
@@ -639,6 +674,125 @@ class NvrPlaybackCard extends HTMLElement {
     this._loadAt(t);
   }
 
+  // ---------- live ----------
+
+  // The Home Assistant camera entity for an NVR channel: from the card's
+  // live_entities map, else the camera named "<channel name>" or
+  // "<channel name> camera".
+  _liveEntity(ch = this._channel) {
+    const map = this._config.live_entities || {};
+    const mapped = map[ch] ?? map[String(ch)];
+    if (mapped && this._hass.states[mapped]) return mapped;
+    const cam = (this._info?.cameras || []).find((c) => c.channel === ch);
+    const name = (cam?.name || "").toLowerCase();
+    if (!name) return null;
+    const ids = Object.keys(this._hass.states).filter((id) => id.startsWith("camera."));
+    const fn = (id) => (this._hass.states[id].attributes.friendly_name || "").toLowerCase();
+    return ids.find((id) => fn(id) === name) || ids.find((id) => fn(id) === `${name} camera`) || null;
+  }
+
+  async _streamElementReady() {
+    if (customElements.get("ha-camera-stream")) return true;
+    // The stream element loads lazily with HA's camera cards: render one
+    // off screen to pull it in.
+    try {
+      const helpers = await window.loadCardHelpers?.();
+      if (helpers) {
+        const card = await helpers.createCardElement({
+          type: "picture-entity", entity: this._liveEntityId, camera_view: "live",
+          show_name: false, show_state: false,
+        });
+        card.hass = this._hass;
+        const box = this.$("loader");
+        box.replaceChildren(card);
+        box.hidden = false;
+        box.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+      }
+    } catch (e) { /* fall through */ }
+    await Promise.race([
+      customElements.whenDefined("ha-camera-stream"),
+      new Promise((r) => setTimeout(r, 8000)),
+    ]);
+    this.$("loader").replaceChildren();
+    return !!customElements.get("ha-camera-stream");
+  }
+
+  async _enterLive() {
+    const entity = this._liveEntity();
+    if (!entity) { this._fail("No live camera found for this channel."); return; }
+    const token = ++this._token;
+    this._live = true;
+    this._liveEntityId = entity;
+    this._next = null;
+    this._playing = false;
+    this._videos.forEach((v) => { v.pause(); v.classList.add("hidden"); });
+    this._renderLive();
+    this._renderPlay();
+    this._message("Connecting…", true);
+    if (!(await this._streamElementReady())) {
+      if (token !== this._token) return;
+      this._message("Live view is not available here.");
+      return;
+    }
+    if (token !== this._token || !this._live) return;
+    this._stopLiveStream();
+    const el = document.createElement("ha-camera-stream");
+    el.hass = this._hass;
+    el.stateObj = this._hass.states[entity];
+    el.muted = true;
+    el.controls = false;
+    el.allowExoPlayer = true;
+    el.fitMode = "contain";
+    el.addEventListener("streams", () => this._message(null));
+    el.addEventListener("load", () => this._message(null));
+    this._streamEl = el;
+    const box = this.$("live");
+    box.replaceChildren(el);
+    box.hidden = false;
+    setTimeout(() => token === this._token && this._live && this._message(null), 1500);
+    this._liveTick();
+    this._tick = setInterval(() => this._liveTick(), 1000);
+  }
+
+  _liveTick() {
+    const now = this._now();
+    this._wall = now;
+    this._renderClock(now);
+    if (dayOf(now) !== this._day) {
+      this._day = dayOf(now);
+      this._setPickers(now);
+      this._loadTimeline();
+    } else if (!this._tlAt || Date.now() - this._tlAt > 60000) {
+      this._tlAt = Date.now();
+      this._loadTimeline();
+    }
+    this._draw();
+  }
+
+  _stopLiveStream() {
+    clearInterval(this._tick);
+    this._tick = null;
+    this._streamEl?.remove();
+    this._streamEl = null;
+  }
+
+  _leaveLive() {
+    this._live = false;
+    this._stopLiveStream();
+    this.$("live").hidden = true;
+    this._message(null);
+    if (this._cur) this._video.classList.remove("hidden");
+    this._renderLive();
+  }
+
+  _renderLive() {
+    const b = this.$("liveBtn");
+    b.classList.toggle("on", false);
+    b.classList.toggle("liveon", !!this._live);
+    this.$("clockD").innerHTML = "";
+    if (this._wall != null) this._renderClock(this._wall);
+  }
+
   // ---------- timeline dragging ----------
 
   _tAt(e) {
@@ -650,6 +804,7 @@ class NvrPlaybackCard extends HTMLElement {
 
   _dragStart(e) {
     e.preventDefault();
+    if (this._live) this._leaveLive();
     this.$("cv").setPointerCapture(e.pointerId);
     const wasPlaying = this._playing;
     if (wasPlaying) this._video.pause();
