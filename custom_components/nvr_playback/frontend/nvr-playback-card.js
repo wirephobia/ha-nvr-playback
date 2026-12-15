@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -126,6 +126,8 @@ class NvrPlaybackCard extends HTMLElement {
     this._segments = [];
     this._quality = localStorage.getItem("nvr_playback_quality") || "auto";
     this._signed = new Map();
+    // Cameras whose sub-stream is not recorded: always use the main stream.
+    this._noSd = new Set();
   }
 
   setConfig(config) {
@@ -174,6 +176,7 @@ class NvrPlaybackCard extends HTMLElement {
     this._setPickers(start);
     this._wall = start;
     await this._loadTimeline();
+    this._renderQuality();
     this._loadAt(start, false);
   }
 
@@ -223,13 +226,17 @@ class NvrPlaybackCard extends HTMLElement {
     return naive(+p.year, +p.month, +p.day, +p.hour, +p.minute, +p.second);
   }
 
-  get _stream() {
+  get _wantedStream() {
     if (this._quality === "hd") return 1;
     if (this._quality === "sd") return 2;
     try {
       const internal = this._info?.internal_url && new URL(this._info.internal_url).origin;
       return internal && internal === location.origin ? 1 : 2;
     } catch (e) { return 2; }
+  }
+
+  get _stream() {
+    return this._noSd.has(this._channel) ? 1 : this._wantedStream;
   }
 
   get _chunkLen() { return (this._info?.chunk_seconds || {})[this._stream] || 60; }
@@ -287,6 +294,7 @@ class NvrPlaybackCard extends HTMLElement {
       const q = b.dataset.q;
       b.classList.toggle("on", q === this._quality);
       if (q === "auto") b.textContent = stream ? `Auto (${stream === 1 ? "HD" : "SD"})` : "Auto";
+      if (q === "sd") b.textContent = this._info && this._noSd.has(this._channel) ? "SD –" : "SD";
     });
   }
 
@@ -374,7 +382,14 @@ class NvrPlaybackCard extends HTMLElement {
       const r = await this._hass.callApi("GET", `${API}/timeline/${ch}/${st}/${dateStr(day)}`);
       if (ch !== this._channel || st !== this._stream || day !== this._day) return;
       this._segments = r.segments.map((s) => [parseIso(s.start), parseIso(s.end)]);
-      this.$("err").textContent = "";
+      if (st === 2 && !this._segments.length && !this._noSd.has(ch)) {
+        // This camera keeps no sub-stream recording that day: use HD for it.
+        this._noSd.add(ch);
+        this._renderQuality();
+        await this._loadTimeline();
+        return;
+      }
+      if (st === 1 || this._segments.length) this.$("err").textContent = "";
     } catch (err) {
       this._segments = [];
       this.$("err").textContent = `Timeline: ${this._errText(err)}`;
@@ -587,18 +602,21 @@ class NvrPlaybackCard extends HTMLElement {
     this._draw();
   }
 
-  _setChannel(ch) {
+  async _setChannel(ch) {
     if (ch === this._channel) return;
     this._channel = ch;
     this._renderCams();
-    this._signed.clear();
-    this._loadTimeline();
+    this._renderQuality();
+    // Timeline first: it finds out whether this camera records SD at all.
+    await this._loadTimeline();
+    this._renderQuality();
     this._loadAt(this._wall ?? this._now() - 60);
   }
 
-  _reloadStream() {
+  async _reloadStream() {
     this._renderQuality();
-    this._loadTimeline();
+    await this._loadTimeline();
+    this._renderQuality();
     this._loadAt(this._wall ?? this._now() - 60);
   }
 
