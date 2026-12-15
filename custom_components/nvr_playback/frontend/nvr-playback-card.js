@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.3.3";
+const VERSION = "0.3.4";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -38,10 +38,11 @@ const longDate = (s) => { const p = parts(s); return `${WEEKDAYS[p.wd]} ${p.d} $
 const STYLE = `
 :host { display: block; }
 ha-card { overflow: hidden; }
-.cams { display: flex; gap: 6px; padding: 10px 10px 6px; overflow-x: auto; scrollbar-width: none; }
-.cams::-webkit-scrollbar { display: none; }
-.chip { flex: none; border: 1px solid var(--divider-color); background: none; color: var(--primary-text-color);
-  border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; }
+/* Camera names on two rows, filling the width */
+.cams { display: grid; grid-template-columns: repeat(var(--nvr-cols, 3), 1fr); gap: 8px; padding: 10px 10px 8px; }
+.chip { min-width: 0; border: 1px solid var(--divider-color); background: none; color: var(--primary-text-color);
+  border-radius: 999px; padding: 11px 8px; font: inherit; font-size: 17px; font-weight: 500; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip[aria-pressed="true"] { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
 .stage { position: relative; background: #000; aspect-ratio: 16 / 9; }
 .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--nvr-fit, fill); background: #000; }
@@ -291,6 +292,7 @@ class NvrPlaybackCard extends HTMLElement {
   _renderCams() {
     const box = this.$("cams");
     box.innerHTML = "";
+    box.style.setProperty("--nvr-cols", String(Math.max(1, Math.ceil(this._info.cameras.length / 2))));
     for (const c of this._info.cameras) {
       const b = document.createElement("button");
       b.className = "chip";
