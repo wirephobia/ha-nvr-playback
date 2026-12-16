@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.3.4";
+const VERSION = "0.4.0";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -83,6 +83,11 @@ ha-card { overflow: hidden; }
   color: var(--primary-text-color); font: inherit; font-size: 16px; padding: 0 10px; color-scheme: light dark; }
 .err { color: var(--error-color); text-align: center; padding: 0 12px 10px; font-size: 14px; }
 .err:empty { display: none; }
+/* Live / Playback switch; the playback controls show only in playback */
+.modes { display: flex; justify-content: center; gap: 8px; padding: 10px 10px 0; }
+.modes .btn { flex: 1 1 0; max-width: 170px; gap: 6px; font-weight: 500; }
+.modes .btn.off { opacity: .38; pointer-events: none; }
+#pbctl[hidden] { display: none; }
 `;
 
 class NvrPlaybackCard extends HTMLElement {
@@ -103,7 +108,12 @@ class NvrPlaybackCard extends HTMLElement {
         <div class="msg" id="msg" hidden></div>
       </div>
       <div id="loader" hidden></div>
+      <div class="modes">
+        <button class="btn" id="liveBtn" title="Live view">● Live</button>
+        <button class="btn" id="pbBtn" title="Playback"><ha-icon icon="mdi:history"></ha-icon>Playback</button>
+      </div>
       <div class="clock"><span class="t" id="clockT">--:--:--</span><span class="d" id="clockD"></span></div>
+      <div id="pbctl">
       <div class="tl" id="tl"><canvas id="cv"></canvas></div>
       <div class="row">
         <button class="btn" id="zoomOut" title="Zoom out"><ha-icon icon="mdi:magnify-minus-outline"></ha-icon></button>
@@ -111,7 +121,6 @@ class NvrPlaybackCard extends HTMLElement {
         <button class="btn big" id="play" title="Play"><ha-icon icon="mdi:play"></ha-icon></button>
         <button class="btn" id="fwd" title="Forward 10 seconds"><ha-icon icon="mdi:fast-forward-10"></ha-icon></button>
         <button class="btn" id="zoomIn" title="Zoom in"><ha-icon icon="mdi:magnify-plus-outline"></ha-icon></button>
-        <button class="btn" id="liveBtn" title="Live view">● Live</button>
       </div>
       <div class="row">
         <div class="seg" id="speeds"></div>
@@ -125,6 +134,7 @@ class NvrPlaybackCard extends HTMLElement {
         <button class="btn" id="nextDay" title="Next day"><ha-icon icon="mdi:chevron-right"></ha-icon></button>
         <input type="time" id="time" step="1">
         <button class="btn" id="go">Go</button>
+      </div>
       </div>
       <div class="err" id="err"></div>`;
     this.shadowRoot.append(style, card);
@@ -202,7 +212,7 @@ class NvrPlaybackCard extends HTMLElement {
     await this._loadTimeline();
     this._renderQuality();
     if (this._config.start !== "playback" && this._liveEntity()) this._enterLive();
-    else this._loadAt(start, false);
+    else { this._renderLive(); this._loadAt(start, false); }
   }
 
   _wire() {
@@ -217,6 +227,8 @@ class NvrPlaybackCard extends HTMLElement {
     });
     this.$("play").addEventListener("click", () => this._togglePlay());
     this.$("liveBtn").addEventListener("click", () => (this._live ? null : this._enterLive()));
+    // Playback starts paused 30 s back, so there is something to scrub from
+    this.$("pbBtn").addEventListener("click", () => (this._live ? this._loadAt(this._now() - 30, false) : null));
     this.$("back").addEventListener("click", () => this._jump(-10));
     this.$("fwd").addEventListener("click", () => this._jump(10));
     this.$("zoomIn").addEventListener("click", () => this._setZoom(this._zoom + 1));
@@ -798,6 +810,10 @@ class NvrPlaybackCard extends HTMLElement {
     const b = this.$("liveBtn");
     b.classList.toggle("on", false);
     b.classList.toggle("liveon", !!this._live);
+    b.classList.toggle("off", !this._liveEntity());
+    this.$("pbBtn").classList.toggle("on", !this._live);
+    // Timeline, transport, speed/quality and date picker only in playback
+    this.$("pbctl").hidden = !!this._live;
     // Speed means nothing for a live picture.
     this.$("speeds").classList.toggle("off", !!this._live);
     this.$("fwd").classList.toggle("off", !!this._live);
