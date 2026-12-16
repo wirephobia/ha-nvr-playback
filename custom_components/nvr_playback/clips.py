@@ -20,7 +20,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .nvr import NvrClient, NvrError
-from .psinfo import file_keyframe_pts, first_video_pts, pts_diff
+from .psinfo import file_first_keyframe_time, file_keyframe_pts, first_video_pts, pts_diff
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 LEAD_PAD_S = 10
 TAIL_PAD_S = 12
 # Bump when the cached clip layout or timing changes, so old chunks are ignored.
-CACHE_GEN = "g3"
+CACHE_GEN = "g4"
 CACHE_MAX_BYTES = 2 * 1024**3
 CACHE_MAX_AGE_S = 3 * 3600
 # A chunk that ends this close to "now" may still be recording: rebuild it later.
@@ -162,6 +162,7 @@ class ClipManager:
                 hevc = "Video: hevc" in probe_in
                 tag = ["-tag:v", "hvc1"] if hevc else []
                 keys = await self._hass.async_add_executor_job(file_keyframe_pts, raw_path, hevc, 2)
+                cam_time = await self._hass.async_add_executor_job(file_first_keyframe_time, raw_path)
                 code, err = await self._run_ffmpeg(
                     "-y", "-fflags", "+genpts", "-i", raw_path,
                     "-map", "0:v:0", "-c:v", "copy", *tag, "-an",
@@ -178,21 +179,25 @@ class ClipManager:
                 await self._hass.async_add_executor_job(_remove_quiet, raw_path, out_tmp)
 
         # The clip starts at the first keyframe at or after fetch_from (or
-        # where the recording begins, after a gap). Ask the NVR which second
-        # that keyframe falls in.
+        # where the recording begins, after a gap). Its own time, as the
+        # camera stamped it (what Hik-Connect shows), is in the stream; only
+        # without that, ask the NVR which second it filed the keyframe under.
         first_known = min((a for a, _ in spans), default=None)
         lo = max(fetch_from, first_known.replace(microsecond=0)) if first_known else fetch_from
         located, probes = None, 0
-        if keys:
+        if cam_time is not None and abs((cam_time - fetch_from).total_seconds()) > 120:
+            _LOGGER.debug("camera time %s of %s is far from the NVR's; ignoring it", cam_time, key)
+            cam_time = None
+        if cam_time is None and keys:
             gop = pts_diff(keys[1], keys[0]) if len(keys) > 1 else 12.0
             span = int(min(30, max(2, gop + 2)))
             try:
                 located, probes = await self._locate(channel, stream, lo, keys[0], span)
             except NvrError as err:
                 _LOGGER.debug("could not locate the first keyframe of %s: %s", key, err)
-        if located is None:
+        if located is None and cam_time is None:
             _LOGGER.debug("keyframe of %s not located; assuming it is at %s", key, lo)
-        clip_start = located or lo
+        clip_start = cam_time or located or lo
         meta = {
             "file": key + ".mp4",
             "chunk_start": start.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -206,6 +211,7 @@ class ClipManager:
             "megabytes": round(dl.bytes / 1e6, 2),
             "clip_start": clip_start.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3],
             "located": located is not None,
+            "time_source": "camera" if cam_time else ("nvr_index" if located else "guess"),
             "probes": probes,
         }
         await self._hass.async_add_executor_job(self._write_meta, key, meta)

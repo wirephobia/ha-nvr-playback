@@ -46,7 +46,7 @@ from .views import ALL_VIEWS
 _LOGGER = logging.getLogger(__name__)
 
 STATIC_URL = "/nvr_playback_static"
-CARD_VERSION = "0.4.0"
+CARD_VERSION = "0.5.0"
 
 
 @dataclass
