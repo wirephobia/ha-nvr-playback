@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.6.2";
+const VERSION = "0.6.3";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -176,7 +176,12 @@ class NvrPlaybackCard extends HTMLElement {
   setConfig(config) {
     this._config = { ...config };
     // fill (stretch to the box, as the Security pop-ups do), contain or cover
-    this.style.setProperty("--nvr-fit", this._config.fit || "fill");
+    // Sideways phone: the 32:9 picture area would stretch 16:9 cameras, so fit them without stretching.
+    if (!this._landMq) {
+      this._landMq = window.matchMedia("(max-height: 500px) and (orientation: landscape)");
+      this._landMq.addEventListener("change", () => this._applyFit());
+    }
+    this._applyFit();
   }
 
   getCardSize() { return 12; }
@@ -351,6 +356,16 @@ class NvrPlaybackCard extends HTMLElement {
     const b = this.$("pzReset");
     b.hidden = s === 1;
     b.textContent = s === 1 ? "1×" : `${s.toFixed(1)}× · reset`;
+  }
+
+  _fitMode() {
+    return this._landMq && this._landMq.matches ? "contain" : this._config.fit || "fill";
+  }
+
+  _applyFit() {
+    const f = this._fitMode();
+    this.style.setProperty("--nvr-fit", f);
+    if (this._streamEl) this._streamEl.fitMode = f;
   }
 
   _pzReset() { if (this._pz) this._pzApply(1, 0, 0); }
@@ -876,7 +891,7 @@ class NvrPlaybackCard extends HTMLElement {
     el.muted = true;
     el.controls = false;
     el.allowExoPlayer = true;
-    el.fitMode = this._config.fit || "fill";
+    el.fitMode = this._fitMode();
     el.addEventListener("streams", () => this._message(null));
     el.addEventListener("load", () => this._message(null));
     this._streamEl = el;
