@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -682,7 +682,7 @@ class NvrPlaybackCard extends HTMLElement {
     const t = Math.min(this._day + keep, this._now() - 30);
     this._setPickers(t);
     this._loadTimeline();
-    this._loadAt(t);
+    this._loadAt(t, true);
   }
 
   _goPicked() {
@@ -692,7 +692,8 @@ class NvrPlaybackCard extends HTMLElement {
     const t = naive(+d.slice(0, 4), +d.slice(5, 7), +d.slice(8, 10), h, mi, s);
     const day = dayOf(t);
     if (day !== this._day) { this._day = day; this._loadTimeline(); }
-    this._loadAt(t);
+    // A picked time plays as soon as it has loaded
+    this._loadAt(t, true);
   }
 
   // ---------- live ----------
@@ -854,14 +855,17 @@ class NvrPlaybackCard extends HTMLElement {
 
   _dragEnd(e) {
     if (!this._drag) return;
-    const { t, wasPlaying } = this._drag;
+    const { t } = this._drag;
     this._drag = null;
     this._setPickers(t);
+    // Letting go of the timeline always plays from that point, even if it was paused
     if (this._seekWall(t)) {
-      if (wasPlaying) this._video.play().catch(() => this._pausedByBrowser());
+      this._playing = true;
+      this._renderPlay();
+      this._video.play().catch(() => this._pausedByBrowser());
       this._prefetch();
     } else {
-      this._loadAt(t, wasPlaying);
+      this._loadAt(t, true);
     }
     this._draw();
   }
