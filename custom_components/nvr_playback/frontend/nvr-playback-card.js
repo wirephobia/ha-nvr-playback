@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.6.0";
+const VERSION = "0.6.1";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -92,6 +92,12 @@ ha-card { overflow: hidden; }
 .modes { display: flex; justify-content: center; gap: 8px; padding: 10px 10px 0; }
 .modes .btn { flex: 1 1 0; max-width: 170px; gap: 6px; font-weight: 500; }
 .modes .btn.off { opacity: .38; pointer-events: none; }
+/* Phone turned sideways: Live/Playback and the date/time share one row, leaving more height for the picture */
+@media (max-height: 500px) and (orientation: landscape) {
+  .bar { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 10px 0; }
+  .bar .modes { padding: 0; flex: 0 1 360px; }
+  .bar .clock { padding: 0; }
+}
 #pbctl[hidden] { display: none; }
 `;
 
@@ -116,11 +122,13 @@ class NvrPlaybackCard extends HTMLElement {
         <div class="msg" id="msg" hidden></div>
       </div>
       <div id="loader" hidden></div>
-      <div class="modes">
-        <button class="btn" id="liveBtn" title="Live view">● Live</button>
-        <button class="btn" id="pbBtn" title="Playback"><ha-icon icon="mdi:history"></ha-icon>Playback</button>
+      <div class="bar">
+        <div class="modes">
+          <button class="btn" id="liveBtn" title="Live view">● Live</button>
+          <button class="btn" id="pbBtn" title="Playback"><ha-icon icon="mdi:history"></ha-icon>Playback</button>
+        </div>
+        <div class="clock"><span class="t" id="clockT">--:--:--</span><span class="d" id="clockD"></span></div>
       </div>
-      <div class="clock"><span class="t" id="clockT">--:--:--</span><span class="d" id="clockD"></span></div>
       <div id="pbctl">
       <div class="tl" id="tl"><canvas id="cv"></canvas></div>
       <div class="row">
