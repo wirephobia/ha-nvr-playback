@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.5.2";
+const VERSION = "0.6.0";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -44,7 +44,12 @@ ha-card { overflow: hidden; }
   border-radius: 999px; padding: 11px 8px; font: inherit; font-size: 17px; font-weight: 500; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip[aria-pressed="true"] { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
-.stage { position: relative; background: #000; aspect-ratio: 16 / 9; }
+.stage { position: relative; background: #000; aspect-ratio: 16 / 9; overflow: hidden; }
+/* Pinch-to-zoom layer: the videos and live view move together; messages stay put */
+.pz { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+.pzreset { position: absolute; top: 8px; right: 8px; z-index: 2; border: none; border-radius: 999px; padding: 4px 10px;
+  background: rgba(0,0,0,.55); color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
+.pzreset[hidden] { display: none; }
 .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: var(--nvr-fit, fill); background: #000; }
 /* As the Security pop-ups: a 16:9 picture, and 32:9 on a phone turned sideways */
 @media (max-height: 500px) and (orientation: landscape) {
@@ -102,9 +107,12 @@ class NvrPlaybackCard extends HTMLElement {
     card.innerHTML = `
       <div class="cams" id="cams"></div>
       <div class="stage" id="stage">
-        <video id="v0" playsinline muted preload="auto"></video>
-        <video id="v1" class="hidden" playsinline muted preload="auto"></video>
-        <div class="live" id="live" hidden></div>
+        <div class="pz" id="pz">
+          <video id="v0" playsinline muted preload="auto"></video>
+          <video id="v1" class="hidden" playsinline muted preload="auto"></video>
+          <div class="live" id="live" hidden></div>
+        </div>
+        <button class="pzreset" id="pzReset" hidden title="Back to the whole picture">1×</button>
         <div class="msg" id="msg" hidden></div>
       </div>
       <div id="loader" hidden></div>
@@ -250,7 +258,91 @@ class NvrPlaybackCard extends HTMLElement {
     cv.addEventListener("pointermove", (e) => this._dragMove(e));
     cv.addEventListener("pointerup", (e) => this._dragEnd(e));
     cv.addEventListener("pointercancel", (e) => this._dragEnd(e));
+    this._pzInit();
   }
+
+  // ---------- pinch to zoom on the picture ----------
+  // Two fingers zoom (up to 6x) around the pinch point; one finger pans once zoomed;
+  // double-tap (or double-click) or the 1x button goes back to the whole picture.
+  // On a PC: ctrl + wheel / trackpad pinch zooms, drag pans. At 1x a one-finger swipe still scrolls the page.
+
+  _pzInit() {
+    this._pz = { s: 1, x: 0, y: 0 };
+    const st = this.$("stage");
+    const pt = (t) => { const r = st.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; };
+    let g = null, lastTap = 0;
+    st.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        const a = pt(e.touches[0]), b = pt(e.touches[1]);
+        g = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y) || 1, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, ...this._pz };
+        e.preventDefault();
+      } else if (e.touches.length === 1) {
+        const a = pt(e.touches[0]);
+        g = { pinch: false, p: a, ...this._pz };
+        const now = Date.now();
+        if (now - lastTap < 300) { this._pzSet(this._pz.s > 1 ? 1 : 2.5, a); lastTap = 0; e.preventDefault(); g = null; return; }
+        lastTap = now;
+      }
+    }, { passive: false });
+    st.addEventListener("touchmove", (e) => {
+      if (!g) return;
+      if (g.pinch && e.touches.length >= 2) {
+        const a = pt(e.touches[0]), b = pt(e.touches[1]);
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const s = Math.max(1, Math.min(6, g.s * Math.hypot(a.x - b.x, a.y - b.y) / g.d));
+        this._pzApply(s, m.x - ((g.m.x - g.x) / g.s) * s, m.y - ((g.m.y - g.y) / g.s) * s);
+        e.preventDefault();
+      } else if (!g.pinch && e.touches.length === 1 && this._pz.s > 1) {
+        const a = pt(e.touches[0]);
+        this._pzApply(this._pz.s, g.x + a.x - g.p.x, g.y + a.y - g.p.y);
+        e.preventDefault();
+      }
+    }, { passive: false });
+    const end = (e) => {
+      if (e.touches.length === 1 && g && g.pinch) { const a = pt(e.touches[0]); g = { pinch: false, p: a, ...this._pz }; }
+      else if (!e.touches.length) g = null;
+    };
+    st.addEventListener("touchend", end);
+    st.addEventListener("touchcancel", end);
+    st.addEventListener("wheel", (e) => {
+      if (!e.ctrlKey && this._pz.s === 1) return;
+      e.preventDefault();
+      this._pzSet(this._pz.s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), pt(e));
+    }, { passive: false });
+    let md = null;
+    st.addEventListener("mousedown", (e) => { if (this._pz.s > 1 && e.button === 0) { md = { p: pt(e), ...this._pz }; e.preventDefault(); } });
+    window.addEventListener("mousemove", (e) => { if (md) { const a = pt(e); this._pzApply(md.s, md.x + a.x - md.p.x, md.y + a.y - md.p.y); } });
+    window.addEventListener("mouseup", () => { md = null; });
+    st.addEventListener("dblclick", (e) => this._pzSet(this._pz.s > 1 ? 1 : 2.5, pt(e)));
+    this.$("pzReset").addEventListener("click", (e) => { e.stopPropagation(); this._pzReset(); });
+    // Turning the phone changes the picture's shape: start again from the whole picture
+    let lastW = 0;
+    new ResizeObserver(() => { const w = st.clientWidth; if (lastW && w !== lastW) this._pzReset(); lastW = w; }).observe(st);
+  }
+
+  // Zoom to scale s keeping the picture point under p (stage px) where it is.
+  _pzSet(s, p) {
+    const z = this._pz;
+    s = Math.max(1, Math.min(6, s));
+    this._pzApply(s, p.x - ((p.x - z.x) / z.s) * s, p.y - ((p.y - z.y) / z.s) * s);
+  }
+
+  // Keep the picture covering the stage, then draw.
+  _pzApply(s, x, y) {
+    const st = this.$("stage");
+    const w = st.clientWidth, h = st.clientHeight;
+    s = Math.max(1, Math.min(6, s));
+    x = Math.min(0, Math.max(w * (1 - s), x));
+    y = Math.min(0, Math.max(h * (1 - s), y));
+    if (s < 1.02) { s = 1; x = 0; y = 0; }
+    this._pz = { s, x, y };
+    this.$("pz").style.transform = s === 1 ? "" : `translate(${x}px, ${y}px) scale(${s})`;
+    const b = this.$("pzReset");
+    b.hidden = s === 1;
+    b.textContent = s === 1 ? "1×" : `${s.toFixed(1)}× · reset`;
+  }
+
+  _pzReset() { if (this._pz) this._pzApply(1, 0, 0); }
 
   // ---------- helpers ----------
 
@@ -663,6 +755,7 @@ class NvrPlaybackCard extends HTMLElement {
   async _setChannel(ch) {
     if (ch === this._channel) return;
     this._channel = ch;
+    this._pzReset();
     this._renderCams();
     this._renderQuality();
     // Timeline first: it finds out whether this camera records SD at all.
