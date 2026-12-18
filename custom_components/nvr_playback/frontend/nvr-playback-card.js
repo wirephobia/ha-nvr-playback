@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.6.3";
+const VERSION = "0.7.0";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -92,16 +92,32 @@ ha-card { overflow: hidden; }
 .modes { display: flex; justify-content: center; gap: 8px; padding: 10px 10px 0; }
 .modes .btn { flex: 1 1 0; max-width: 170px; gap: 6px; font-weight: 500; }
 .modes .btn.off { opacity: .38; pointer-events: none; }
-/* Phone turned sideways: Live/Playback and the date/time share one row, leaving more height for the picture */
-@media (max-height: 500px) and (orientation: landscape) {
-  .bar { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 10px 0; }
-  .bar .modes { padding: 0; flex: 0 1 360px; }
-  .bar .clock { padding: 0; }
-  /* ...and all the camera buttons on one row, a bit smaller */
-  .cams { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; padding: 6px 10px; }
-  .chip { padding: 6px 6px; font-size: 15px; }
-}
 #pbctl[hidden] { display: none; }
+.camsel { display: none; }
+/* Phone turned sideways: a compact view, as the Ring pop-up. The picture fills the height; under it (playback
+   only) a thin timeline, then ONE row: camera dropdown, Live, Playback, (playback: back 10, play, forward 10),
+   time and date. The wrappers are flattened (display: contents) so their buttons join the card's own flex row,
+   and placed with order. Camera buttons, speed, quality, zoom and the date picker are hidden. */
+@media (max-height: 500px) and (orientation: landscape) {
+  ha-card { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; padding-bottom: 6px; }
+  .cams, #pbctl > :nth-child(3), #pbctl > .pick, #zoomIn, #zoomOut, #loader { display: none !important; }
+  .bar, .modes, #pbctl:not([hidden]), #pbctl > :nth-child(2) { display: contents; }
+  .stage { flex: 0 0 100%; order: 0; aspect-ratio: auto; height: calc(100dvh - 160px); }
+  ha-card:has(#pbctl:not([hidden])) .stage { height: calc(100dvh - 206px); }
+  .tl { flex: 0 0 calc(100% - 20px); order: 1; margin: 0 10px; }
+  .tl canvas { height: 40px; }
+  .camsel { display: block; order: 2; margin-left: 10px; flex: 1.4 1 0; min-width: 0; height: 44px; border-radius: 10px;
+    border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color);
+    font: inherit; font-size: 16px; font-weight: 500; padding: 0 8px; }
+  #liveBtn { order: 3; flex: 1 1 0; }
+  #pbBtn { order: 4; flex: 1.2 1 0; }
+  #back { order: 5; } #play { order: 6; } #fwd { order: 7; }
+  .modes .btn { max-width: none; }
+  .btn.big { min-width: 56px; font-size: 18px; }
+  .clock { order: 8; padding: 0 10px 0 4px; align-items: center; flex: 0 0 auto; }
+  .clock .t { font-size: 24px; }
+  .err { order: 9; flex: 0 0 100%; }
+}
 `;
 
 class NvrPlaybackCard extends HTMLElement {
@@ -126,6 +142,7 @@ class NvrPlaybackCard extends HTMLElement {
       </div>
       <div id="loader" hidden></div>
       <div class="bar">
+        <select class="camsel" id="camSel" aria-label="Camera"></select>
         <div class="modes">
           <button class="btn" id="liveBtn" title="Live view">● Live</button>
           <button class="btn" id="pbBtn" title="Playback"><ha-icon icon="mdi:history"></ha-icon>Playback</button>
@@ -431,6 +448,17 @@ class NvrPlaybackCard extends HTMLElement {
       b.addEventListener("click", () => this._setChannel(c.channel));
       box.appendChild(b);
     }
+    // The same cameras as a dropdown, for the compact sideways view
+    const sel = this.$("camSel");
+    sel.innerHTML = "";
+    for (const c of this._info.cameras) {
+      const o = document.createElement("option");
+      o.value = String(c.channel);
+      o.textContent = c.name;
+      o.selected = c.channel === this._channel;
+      sel.appendChild(o);
+    }
+    if (!sel._wired) { sel._wired = true; sel.addEventListener("change", () => this._setChannel(Number(sel.value))); }
   }
 
   _renderSpeeds() {
@@ -482,7 +510,7 @@ class NvrPlaybackCard extends HTMLElement {
     const w = cv.clientWidth, h = cv.clientHeight;
     if (!w) return;
     const dpr = window.devicePixelRatio || 1;
-    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     const ctx = cv.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const cs = getComputedStyle(this);
