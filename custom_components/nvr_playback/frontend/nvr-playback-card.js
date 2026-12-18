@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.5.1";
+const VERSION = "0.5.2";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -644,7 +644,15 @@ class NvrPlaybackCard extends HTMLElement {
   _jump(delta) {
     if (this._live && delta > 0) return;
     const t = (this._wall ?? this._now()) + delta;
-    if (!this._seekWall(t)) this._loadAt(t);
+    // Back 10 s always plays from there, even if it was paused or live
+    const play = delta < 0 || this._playing;
+    if (this._seekWall(t)) {
+      if (play && !this._playing) {
+        this._playing = true;
+        this._renderPlay();
+        this._video.play().catch(() => this._pausedByBrowser());
+      }
+    } else this._loadAt(t, play);
   }
 
   _setZoom(z) {
