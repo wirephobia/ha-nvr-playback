@@ -9,7 +9,7 @@
  * time zone) counted as if it were UTC, so no browser time zone gets in the way.
  */
 
-const VERSION = "0.6.1";
+const VERSION = "0.6.2";
 const API = "nvr_playback";
 const SPEEDS = [0.5, 1, 2, 4, 8];
 const ZOOMS = [86400, 21600, 3600, 900, 300]; // visible span of the timeline, seconds
@@ -97,6 +97,9 @@ ha-card { overflow: hidden; }
   .bar { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 10px 0; }
   .bar .modes { padding: 0; flex: 0 1 360px; }
   .bar .clock { padding: 0; }
+  /* ...and all the camera buttons on one row, a bit smaller */
+  .cams { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; padding: 6px 10px; }
+  .chip { padding: 6px 6px; font-size: 15px; }
 }
 #pbctl[hidden] { display: none; }
 `;
